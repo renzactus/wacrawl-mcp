@@ -1093,7 +1093,8 @@ function notDownloadedNote(m) {
   const size = m.bytes ? `, ${formatSize(m.bytes)}` : '';
   return `${m.timestamp} [${m.chat_name}] «${name}»${size}: WhatsApp Desktop did NOT download it` +
     `${m.bytes > 1e8 ? " (large files don't download on their own)" : ''}. It isn't a lag or sync problem:` +
-    ' open that chat in WhatsApp Desktop and click the file to download it; as soon as it finishes, it can be read/exported.';
+    ' open that chat in WhatsApp Desktop and click the file to download it; as soon as it finishes, it can be read/exported.' +
+    captionLine(m, '   ');
 }
 
 /** The original name of a document (WhatsApp stores it), or null if it isn't a file name. */
@@ -1105,6 +1106,45 @@ function originalName(m) {
   if (/\.[A-Za-z0-9]{2,5}$/.test(t)) return t;
   const ext = m.media_path && fs.existsSync(m.media_path) ? detectExtension(m.media_path) : '';
   return ext ? `${t}${ext}` : t;
+}
+
+/** The attachments WhatsApp lets you write a message on (a caption). */
+const CAPTIONED_TYPES = new Set(['image', 'video', 'gif', 'document']);
+
+/**
+ * The text that came with an attachment, whole, or '' if there's none.
+ *
+ * WhatsApp keeps it in the media item (ZWAMEDIAITEM.ZTITLE), never in the message's ZTEXT: for
+ * images, videos and GIFs ZTEXT is empty, and for a document it's the file's name. Live rows carry
+ * ZTEXT as `text` and ZTITLE as `media_title`; wacrawl's archive does the same, except that for
+ * images, videos and GIFs it copies the caption to `text` too. With no caption, the archive has the
+ * file's hash there. Reading only `text`, live images and every document lost their caption — and
+ * what someone writes next to a file is often the whole message, so it's never cut short either.
+ */
+function captionOf(m) {
+  if (!CAPTIONED_TYPES.has(m.message_type)) return '';
+  const name = m.message_type === 'document' ? String(m.text || '').trim() : null;
+  const found = (name === null ? [m.media_title, m.text] : [m.media_title])
+    .map((value) => String(value || '').trim())
+    // A document sent without a caption sometimes carries its own name as the title.
+    .filter((caption) => caption && !looksLikeBlob(caption) && caption !== name);
+  // The archive's two copies can differ in a broken emoji (U+FFFD in one of them): take the intact one.
+  return found.find((caption) => !caption.includes('\uFFFD')) || found[0] || '';
+}
+
+/** An attachment as a chat line: "(image) caption", "(document: name — status) caption". */
+function attachmentBody(m, status = '') {
+  const type = TYPE_LABELS[m.message_type] || m.message_type;
+  const name = m.message_type === 'document' ? String(m.text || '').trim() : '';
+  const label = [name && !looksLikeBlob(name) ? `${type}: ${name}` : type, status].filter(Boolean).join(' — ');
+  const caption = captionOf(m);
+  return `(${label})${caption ? ` ${caption}` : ''}`;
+}
+
+/** The caption on a line of its own, under an attachment's description. */
+function captionLine(m, indent = '') {
+  const caption = captionOf(m);
+  return caption ? `\n${indent}message: "${caption}"` : '';
 }
 
 /* ------------------------------------------------------------------ */
@@ -1342,6 +1382,8 @@ function messageBody(m) {
   if (m.message_type === 'audio' && m.transcription !== undefined) {
     return m.transcription ? `(audio) «${m.transcription}»` : '(audio, no speech detected)';
   }
+  // Not `text` alone: for a document it's the file's name, and the message came separately.
+  if (CAPTIONED_TYPES.has(m.message_type)) return attachmentBody(m);
   const text = m.text ? String(m.text).trim() : '';
   if (text && !looksLikeBlob(text)) return text;
 
@@ -1690,8 +1732,12 @@ const handlers = {
     const jid = chat ? await resolveChatJID(chat) : null;
     const where = await commonFilters({ chat: jid, since, until, fromMe: from_me });
     where.push('m.text IS NOT NULL');
+    // A document's text is its file name: what was written with it is in media_title, unless
+    // that's the file's hash (base64, always ending in "="). The full-text index has both.
+    const haystack = `lower(m.text || CASE WHEN m.message_type = 'document' AND m.media_title NOT GLOB '*='` +
+      ` THEN ' ' || m.media_title ELSE '' END)`;
     for (const t of terms) {
-      where.push(`lower(m.text) LIKE ${sqlString(`%${likeLiteral(t.toLowerCase())}%`)} ESCAPE '\\'`);
+      where.push(`${haystack} LIKE ${sqlString(`%${likeLiteral(t.toLowerCase())}%`)} ESCAPE '\\'`);
     }
     const clause = where.join(' AND ');
 
@@ -1708,8 +1754,8 @@ const handlers = {
   async recent_messages({ chat, minutes, received_only, limit }) {
     const max = clampLimit(limit, 30, 200);
 
-    // Text, or attachments (image, video, audio, document) even without text.
-    const where = ['(m.ZTEXT IS NOT NULL OR m.ZMESSAGETYPE IN (1, 2, 3, 8))'];
+    // Text, or attachments (image, video, audio, document, GIF) even without text.
+    const where = ['(m.ZTEXT IS NOT NULL OR m.ZMESSAGETYPE IN (1, 2, 3, 8, 11))'];
     if (chat) {
       where.push(`lower(cs.ZPARTNERNAME) LIKE ${sqlString(`%${likeLiteral(String(chat).toLowerCase())}%`)} ESCAPE '\\'`);
     }
@@ -1723,7 +1769,8 @@ const handlers = {
       `SELECT strftime('%Y-%m-%d %H:%M', m.ZMESSAGEDATE + ${APPLE_EPOCH}, 'unixepoch', 'localtime') AS timestamp,` +
       ` cs.ZPARTNERNAME AS chat_name, m.ZISFROMME AS from_me,` +
       ` gm.ZCONTACTNAME AS member_name, gm.ZMEMBERJID AS member_jid,` +
-      ` m.ZPUSHNAME AS push_name, m.ZFROMJID AS sender_jid, m.ZTEXT AS text, m.ZMESSAGETYPE AS code, mi.ZMEDIALOCALPATH AS rel_path, mi.ZFILESIZE AS bytes` +
+      ` m.ZPUSHNAME AS push_name, m.ZFROMJID AS sender_jid, m.ZTEXT AS text, m.ZMESSAGETYPE AS code,` +
+      ` mi.ZTITLE AS media_title, mi.ZMEDIALOCALPATH AS rel_path, mi.ZFILESIZE AS bytes` +
       ` FROM ZWAMESSAGE m` +
       ` LEFT JOIN ZWACHATSESSION cs ON cs.Z_PK = m.ZCHATSESSION` +
       ` LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER` +
@@ -1746,13 +1793,20 @@ const handlers = {
       else if (m.member_jid) who = `(unidentified · ${m.member_jid})`;
       else if (m.push_name && !looksLikeBlob(m.push_name)) who = m.push_name;
       else who = chatName;
-      const text = String(m.text || '').trim();
-      const readable = text && !looksLikeBlob(text) ? text : '';
-      // A document carries its name in ZTEXT: without this it looked like a text message.
-      const type = { 1: 'image', 2: 'video', 3: 'audio', 8: 'document' }[m.code];
-      const downloaded = m.rel_path ? 'can be viewed/exported' : `${m.bytes ? formatSize(m.bytes) + ', ' : ''}NOT downloaded in WhatsApp Desktop: click it there to download it`;
-      const body = type === 'document' ? `(document: ${readable || 'no name'} — ${downloaded})`
-        : type ? `(${type})${readable ? ' ' + readable : ''}` : (readable || '(attachment)');
+      const type = LIVE_TYPES[m.code];
+      let body;
+      if (CAPTIONED_TYPES.has(type)) {
+        // A document carries its name in ZTEXT (without this it looked like a text message), and
+        // the message written with any attachment is in ZTITLE.
+        const status = type !== 'document' ? ''
+          : m.rel_path ? 'can be viewed/exported'
+          : `${m.bytes ? formatSize(m.bytes) + ', ' : ''}NOT downloaded in WhatsApp Desktop: click it there to download it`;
+        body = attachmentBody({ message_type: type, text: m.text, media_title: m.media_title }, status);
+      } else {
+        const text = String(m.text || '').trim();
+        const readable = text && !looksLikeBlob(text) ? text : '';
+        body = type ? `(${type})${readable ? ' ' + readable : ''}` : (readable || '(attachment)');
+      }
       return `${when} [${chatName}] ${who}: ${body}`;
     });
 
@@ -1789,7 +1843,8 @@ const handlers = {
           const name = originalName(m) ? ` «${originalName(m)}»` : '';
           content.push({
             type: 'text',
-            text: `${m.timestamp} [${m.chat_name || m.chat_jid}] ${senderLabel(m)} — document${name}, full text:\n\n${text || '(the document has no text)'}\n\n— end of document —`,
+            text: `${m.timestamp} [${m.chat_name || m.chat_jid}] ${senderLabel(m)} — document${name}${captionLine(m)}` +
+              `\n— full text —\n\n${text || '(the document has no text)'}\n\n— end of document —`,
           });
           shown += 1;
         } catch (err) {
@@ -1805,10 +1860,9 @@ const handlers = {
         const data = await renderToJpeg(file);
         const what = m.message_type === 'document' ? 'document (first page)' : 'image';
         const name = originalName(m) ? ` «${originalName(m)}»` : '';
-        const title = m.media_title && !looksLikeBlob(m.media_title) ? ` — "${String(m.media_title).trim().slice(0, 120)}"` : '';
         content.push({
           type: 'text',
-          text: `${m.timestamp} [${m.chat_name || m.chat_jid}] ${senderLabel(m)} — ${what}${name}${title}`,
+          text: `${m.timestamp} [${m.chat_name || m.chat_jid}] ${senderLabel(m)} — ${what}${name}${captionLine(m)}`,
         });
         content.push({ type: 'image', data, mimeType: 'image/jpeg' });
         shown += 1;
@@ -1890,10 +1944,8 @@ const handlers = {
       try {
         fs.copyFileSync(m.media_path, out);
         const kb = Math.round(fs.statSync(out).size / 1024);
-        const caption = original ? m.media_title : m.text;
-        const context = caption && !looksLikeBlob(caption) ? `\n   message: "${String(caption).trim().slice(0, 120)}"` : '';
         done.push(
-          `• ${out}\n   ${kb} KB — ${m.timestamp} in "${m.chat_name}", from ${senderLabel(m)}${context}`
+          `• ${out}\n   ${kb} KB — ${m.timestamp} in "${m.chat_name}", from ${senderLabel(m)}${captionLine(m, '   ')}`
         );
       } catch (err) {
         failed.push(`${m.timestamp} ${m.chat_name}: ${err.message.slice(0, 80)}`);

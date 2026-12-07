@@ -178,6 +178,11 @@ Sending also needs **Accessibility** for that same runtime (to press Enter), and
 - `ts` is Unix epoch; in the live database (CoreData) it counts from 2001: add `978307200`.
 - **For audio, stickers and images, `text` holds the file's hash**, not text; for reactions, a hex
   string. Showing it as is made a voice note and a sticker look identical.
+- **Captions**: for images, videos and GIFs wacrawl puts the caption in both `text` and `media_title`
+  (or the file's hash, with no caption). For **documents** `text` is the file name and only
+  `media_title` has the caption. The full-text index has both; a `LIKE` on `text` alone misses a
+  document's caption, and rendering `text` alone showed just the file name. Rarely, one of the two
+  copies has a broken emoji (`U+FFFD`): `captionOf()` takes the intact one.
 - **Statuses (stories) come mixed with the messages**, marked with `sender_jid = status@broadcast` and
   `chats.kind = 'status'`.
 - **Senders in groups**: for people who aren't in your contacts, WhatsApp stores an empty name (a base64
@@ -191,6 +196,9 @@ Sending also needs **Accessibility** for that same runtime (to press Enter), and
 - `ZWAMESSAGE`, `ZWACHATSESSION`, `ZWAGROUPMEMBER`, `ZWAMEDIAITEM`. For **documents**, `ZWAMESSAGE.ZTEXT`
   is the **original file name** and `ZWAMEDIAITEM.ZTITLE` the text that came with it (in wacrawl's
   archive: `text` and `media_title`). `ZMEDIALOCALPATH` is relative to `<container>/Message/`.
+- **The text sent with any attachment is in `ZWAMEDIAITEM.ZTITLE`**: for images, videos and GIFs
+  `ZTEXT` is always empty. Reading only `ZTEXT`, live reading lost every caption. It's shown whole:
+  thousands are longer than 120 characters, and cutting them lost the end of the message.
 - `ZMESSAGETYPE`: 1 image, 2 video, 3 audio, 8 document, 11 gif, 15 sticker, 7 link thumbnail.
 - **A new chat is created with `ZCONTACTJID = <x>@lid` and the phone number in `ZCONTACTIDENTIFIER`.**
   Looking only at `ZCONTACTJID` meant the queue never detected sends to new numbers.
