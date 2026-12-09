@@ -670,13 +670,21 @@ tell application "System Events"
   keystroke "v" using command down
 end tell`;
 
+/**
+ * pbcopy and pbpaste pick the text encoding from the locale, and the Claude app starts this server
+ * with none: they would read UTF-8 as Mac Roman and paste "dueño" as "due√±o". So they always get
+ * a UTF-8 locale. WACRAWL_CLIPBOARD_BOARD points them at another pasteboard in tests.
+ */
+const CLIPBOARD_ENV = { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' };
+const CLIPBOARD_ARGS = process.env.WACRAWL_CLIPBOARD_BOARD ? ['-pboard', process.env.WACRAWL_CLIPBOARD_BOARD] : [];
+
 function clipboard(text) {
   return new Promise((resolve, reject) => {
     if (text === undefined) {
-      execFile('/usr/bin/pbpaste', [], { timeout: 5000 }, (err, out) => resolve(err ? '' : out));
+      execFile('/usr/bin/pbpaste', CLIPBOARD_ARGS, { timeout: 5000, env: CLIPBOARD_ENV }, (err, out) => resolve(err ? '' : out));
       return;
     }
-    const p = spawn('/usr/bin/pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+    const p = spawn('/usr/bin/pbcopy', CLIPBOARD_ARGS, { stdio: ['pipe', 'ignore', 'ignore'], env: CLIPBOARD_ENV });
     p.on('error', reject);
     p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`pbcopy exited with ${code}`))));
     p.stdin.end(text);

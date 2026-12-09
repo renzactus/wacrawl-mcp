@@ -391,6 +391,9 @@ There's no test suite; `check.sh` covers rendering fidelity. To try things witho
 - `WACRAWL_ENTER_BIN=<script>` replaces the AppleScript that presses Enter.
 - `WACRAWL_PASTE_BIN=<script>` replaces the clipboard + ⌘V for groups (it gets the text as its argument;
   the real clipboard isn't touched). `WACRAWL_GROUP_OPEN_MS` shortens the wait after opening a group.
+- `WACRAWL_CLIPBOARD_BOARD=ruler` points `pbcopy`/`pbpaste` at a spare pasteboard, to test the real
+  clipboard path without touching the user's. Run it with `env -i` (the Claude app gives the server no
+  locale): accents and emoji have to come back intact.
 - `WACRAWL_DRAFTS_DIR=<dir>` isolates the draft log, `STOP`, `limits.json`, `group-links.json`,
   `whisper.env` and the transcriptions database.
 - `WACRAWL_FAKE_SENT_FILE=<file>` fakes sends for the queue, `send_message` and group-link confirmation
